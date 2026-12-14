@@ -1,0 +1,110 @@
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: delete-image
+  labels:
+    app.kubernetes.io/version: "0.1"
+  annotations:
+    tekton.dev/displayName: Delete Image in Artifactory
+    tekton.dev/categories: Image Build
+spec:
+  description: >-
+    Löscht einen Image-Tag über die Artifactory REST API
+    (DELETE <ARTIFACTORY_URL>/<REPOSITORY_KEY>/<IMAGE_NAME>/<TAG>).
+    Die Zugangsdaten kommen aus dem Workspace "credentials"
+    (Dateien "username" und "password").
+  params:
+    - name: ARTIFACTORY_URL
+      description: Basis-URL von Artifactory, z. B. https://artifactory.example.com/artifactory
+      type: string
+    - name: REPOSITORY_KEY
+      description: Docker-Repository in Artifactory, z. B. docker-local
+      type: string
+    - name: IMAGE_NAME
+      description: Image-Pfad im Repository, z. B. team/app
+      type: string
+    - name: TAG
+      description: Zu löschender Tag
+      type: string
+    - name: ALLOW_MISSING
+      description: '"true": ein nicht vorhandenes Image (404) gilt nicht als Fehler'
+      type: string
+      default: "false"
+    - name: TLS_VERIFY
+      description: TLS-Zertifikat von Artifactory prüfen
+      type: string
+      default: "true"
+    - name: CURL_IMAGE
+      description: Image mit curl
+      type: string
+      default: registry.access.redhat.com/ubi10/ubi-minimal:latest
+  workspaces:
+    - name: credentials
+      description: Secret mit den Schlüsseln "username" und "password" (Token)
+      readOnly: true
+  results:
+    - name: HTTP_STATUS
+      description: HTTP-Statuscode der DELETE-Anfrage
+  steps:
+    - name: delete
+      image: $(params.CURL_IMAGE)
+      env:
+        - name: ARTIFACTORY_URL
+          value: $(params.ARTIFACTORY_URL)
+        - name: REPOSITORY_KEY
+          value: $(params.REPOSITORY_KEY)
+        - name: IMAGE_NAME
+          value: $(params.IMAGE_NAME)
+        - name: TAG
+          value: $(params.TAG)
+        - name: ALLOW_MISSING
+          value: $(params.ALLOW_MISSING)
+        - name: TLS_VERIFY
+          value: $(params.TLS_VERIFY)
+        - name: CREDS_DIR
+          value: $(workspaces.credentials.path)
+        - name: RESULT_STATUS
+          value: $(results.HTTP_STATUS.path)
+      script: |
+        #!/usr/bin/env bash
+        set -euo pipefail
+
+        if [ -z "${TAG}" ] || [ -z "${IMAGE_NAME}" ]; then
+          echo "FEHLER: IMAGE_NAME und TAG dürfen nicht leer sein" >&2
+          exit 1
+        fi
+
+        url="${ARTIFACTORY_URL%/}/${REPOSITORY_KEY}/${IMAGE_NAME}/${TAG}"
+
+        # Zugangsdaten über eine curl-Konfigurationsdatei, damit sie nicht in der Prozessliste stehen
+        umask 077
+        printf 'user = "%s:%s"\n' "$(cat "${CREDS_DIR}/username")" "$(cat "${CREDS_DIR}/password")" > /tmp/curlrc
+
+        insecure=()
+        if [ "${TLS_VERIFY}" != "true" ]; then
+          insecure=(--insecure)
+        fi
+
+        echo "Lösche ${url}"
+        status="$(curl -sS "${insecure[@]}" -K /tmp/curlrc -o /tmp/response -w '%{http_code}' -X DELETE "${url}")"
+        printf '%s' "${status}" > "${RESULT_STATUS}"
+
+        case "${status}" in
+          200|202|204)
+            echo "Gelöscht (HTTP ${status})"
+            ;;
+          404)
+            if [ "${ALLOW_MISSING}" = "true" ]; then
+              echo "Image nicht vorhanden (HTTP 404), ALLOW_MISSING=true"
+            else
+              echo "FEHLER: Image nicht gefunden (HTTP 404)" >&2
+              cat /tmp/response >&2 || true
+              exit 1
+            fi
+            ;;
+          *)
+            echo "FEHLER: Löschen fehlgeschlagen (HTTP ${status})" >&2
+            cat /tmp/response >&2 || true
+            exit 1
+            ;;
+        esac

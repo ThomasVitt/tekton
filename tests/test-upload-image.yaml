@@ -1,0 +1,126 @@
+# Test für upload-image:
+# 1. Image bauen (build-image)
+# 2. Nach Artifactory hochladen (upload-image)
+# 3. Prüfen: Image ist in der Registry mit dem gemeldeten Digest abrufbar
+# finally: Test-Image wieder löschen (delete-image)
+apiVersion: tekton.dev/v1
+kind: Pipeline
+metadata:
+  name: test-upload-image
+  labels:
+    tekton-tests/test: "true"
+spec:
+  params:
+    - name: registry
+      type: string
+    - name: repository
+      type: string
+    - name: artifactory-url
+      type: string
+  workspaces:
+    - name: shared
+    - name: credentials
+  tasks:
+    - name: setup
+      workspaces:
+        - name: source
+          workspace: shared
+      taskSpec:
+        workspaces:
+          - name: source
+        steps:
+          - name: write-containerfile
+            image: registry.access.redhat.com/ubi10/ubi-minimal:latest
+            workingDir: $(workspaces.source.path)
+            script: |
+              #!/usr/bin/env bash
+              set -euo pipefail
+              cat > Containerfile <<'EOF'
+              ARG BASE_IMAGE=registry.access.redhat.com/ubi10/ubi:latest
+              FROM ${BASE_IMAGE}
+              LABEL io.tekton-tests.test="upload-image"
+              EOF
+
+    - name: build
+      runAfter: [setup]
+      taskRef:
+        name: build-image
+      params:
+        - name: IMAGE
+          value: localhost/tekton-tests/upload-test:$(context.pipelineRun.name)
+      workspaces:
+        - name: source
+          workspace: shared
+
+    - name: upload
+      runAfter: [build]
+      taskRef:
+        name: upload-image
+      params:
+        - name: IMAGE
+          value: $(params.registry)/$(params.repository)/tekton-tests/upload-test:$(context.pipelineRun.name)
+      workspaces:
+        - name: source
+          workspace: shared
+        - name: credentials
+          workspace: credentials
+
+    - name: assert
+      runAfter: [upload]
+      params:
+        - name: image
+          value: $(tasks.upload.results.IMAGE_URL)
+        - name: digest
+          value: $(tasks.upload.results.IMAGE_DIGEST)
+      workspaces:
+        - name: credentials
+          workspace: credentials
+      taskSpec:
+        params:
+          - name: image
+          - name: digest
+        workspaces:
+          - name: credentials
+        steps:
+          - name: assert
+            image: registry.redhat.io/rhel9/skopeo:latest
+            env:
+              - name: IMAGE
+                value: $(params.image)
+              - name: DIGEST
+                value: $(params.digest)
+              - name: CREDS_DIR
+                value: $(workspaces.credentials.path)
+            script: |
+              #!/usr/bin/env bash
+              set -euo pipefail
+              fail() { echo "ASSERT FEHLGESCHLAGEN: $*" >&2; exit 1; }
+
+              umask 077
+              skopeo login --authfile /tmp/auth.json -u "$(cat "${CREDS_DIR}/username")" \
+                --password-stdin "${IMAGE%%/*}" < "${CREDS_DIR}/password"
+
+              remote="$(skopeo inspect --authfile /tmp/auth.json --format '{{.Digest}}' "docker://${IMAGE}")" \
+                || fail "Image ${IMAGE} ist in der Registry nicht abrufbar"
+              [ "${remote}" = "${DIGEST}" ] || fail "Digest erwartet '${DIGEST}', Registry meldet '${remote}'"
+
+              echo "OK: upload-image"
+
+  finally:
+    - name: cleanup
+      taskRef:
+        name: delete-image
+      params:
+        - name: ARTIFACTORY_URL
+          value: $(params.artifactory-url)
+        - name: REPOSITORY_KEY
+          value: $(params.repository)
+        - name: IMAGE_NAME
+          value: tekton-tests/upload-test
+        - name: TAG
+          value: $(context.pipelineRun.name)
+        - name: ALLOW_MISSING
+          value: "true"
+      workspaces:
+        - name: credentials
+          workspace: credentials

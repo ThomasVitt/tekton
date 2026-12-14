@@ -1,0 +1,82 @@
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: upload-image
+  labels:
+    app.kubernetes.io/version: "0.1"
+  annotations:
+    tekton.dev/displayName: Upload Image to Artifactory
+    tekton.dev/categories: Image Build
+spec:
+  description: >-
+    Lädt ein OCI-Archiv (z. B. aus build-image) mit Skopeo in die
+    Artifactory Docker Registry hoch. Die Zugangsdaten kommen aus dem
+    Workspace "credentials" (Dateien "username" und "password").
+  params:
+    - name: IMAGE
+      description: Ziel-Referenz, z. B. artifactory.example.com/docker-local/app:1.0
+      type: string
+    - name: IMAGE_ARCHIVE
+      description: Pfad des OCI-Archivs, relativ zum Workspace "source"
+      type: string
+      default: ".image/image.tar"
+    - name: TLS_VERIFY
+      description: TLS-Zertifikat der Registry prüfen
+      type: string
+      default: "true"
+    - name: SKOPEO_IMAGE
+      description: Image mit Skopeo
+      type: string
+      default: registry.redhat.io/rhel9/skopeo:latest
+  workspaces:
+    - name: source
+      description: Enthält das OCI-Archiv
+    - name: credentials
+      description: Secret mit den Schlüsseln "username" und "password" (Token)
+      readOnly: true
+  results:
+    - name: IMAGE_DIGEST
+      description: Digest des hochgeladenen Manifests
+    - name: IMAGE_URL
+      description: Vollständige Referenz des hochgeladenen Images
+  steps:
+    - name: upload
+      image: $(params.SKOPEO_IMAGE)
+      env:
+        - name: IMAGE
+          value: $(params.IMAGE)
+        - name: IMAGE_ARCHIVE
+          value: $(workspaces.source.path)/$(params.IMAGE_ARCHIVE)
+        - name: TLS_VERIFY
+          value: $(params.TLS_VERIFY)
+        - name: CREDS_DIR
+          value: $(workspaces.credentials.path)
+        - name: RESULT_DIGEST
+          value: $(results.IMAGE_DIGEST.path)
+        - name: RESULT_URL
+          value: $(results.IMAGE_URL.path)
+      script: |
+        #!/usr/bin/env bash
+        set -euo pipefail
+
+        if [ ! -f "${IMAGE_ARCHIVE}" ]; then
+          echo "FEHLER: OCI-Archiv ${IMAGE_ARCHIVE} nicht gefunden" >&2
+          exit 1
+        fi
+
+        registry="${IMAGE%%/*}"
+        umask 077
+        skopeo login --authfile /tmp/auth.json --tls-verify="${TLS_VERIFY}" \
+          -u "$(cat "${CREDS_DIR}/username")" --password-stdin "${registry}" \
+          < "${CREDS_DIR}/password"
+
+        echo "Lade ${IMAGE_ARCHIVE} nach ${IMAGE} hoch"
+        skopeo copy \
+          --authfile /tmp/auth.json \
+          --dest-tls-verify="${TLS_VERIFY}" \
+          --digestfile /tmp/image-digest \
+          "oci-archive:${IMAGE_ARCHIVE}" "docker://${IMAGE}"
+
+        printf '%s' "$(cat /tmp/image-digest)" > "${RESULT_DIGEST}"
+        printf '%s' "${IMAGE}" > "${RESULT_URL}"
+        echo "Fertig: ${IMAGE}@$(cat /tmp/image-digest)"

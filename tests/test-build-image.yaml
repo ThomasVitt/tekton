@@ -1,0 +1,99 @@
+# Test für build-image:
+# 1. Containerfile anlegen, das nur auf UBI 10 baut (prüft das Basis-Image)
+# 2. build-image ausführen
+# 3. Prüfen: Digest-Format, OCI-Archiv vorhanden, Test-Label im Image
+apiVersion: tekton.dev/v1
+kind: Pipeline
+metadata:
+  name: test-build-image
+  labels:
+    tekton-tests/test: "true"
+spec:
+  params:
+    - name: registry
+      type: string
+    - name: repository
+      type: string
+    - name: artifactory-url
+      type: string
+  workspaces:
+    - name: shared
+    - name: credentials
+  tasks:
+    - name: setup
+      workspaces:
+        - name: source
+          workspace: shared
+      taskSpec:
+        workspaces:
+          - name: source
+        steps:
+          - name: write-containerfile
+            image: registry.access.redhat.com/ubi10/ubi-minimal:latest
+            workingDir: $(workspaces.source.path)
+            script: |
+              #!/usr/bin/env bash
+              set -euo pipefail
+              cat > Containerfile <<'EOF'
+              ARG BASE_IMAGE=registry.access.redhat.com/ubi10/ubi:latest
+              FROM ${BASE_IMAGE}
+              ARG MARKER=unset
+              LABEL io.tekton-tests.marker="${MARKER}"
+              # Schlägt fehl, wenn das Basis-Image nicht RHEL/UBI 10 ist
+              RUN grep -q 'release 10' /etc/redhat-release
+              EOF
+
+    - name: build
+      runAfter: [setup]
+      taskRef:
+        name: build-image
+      params:
+        - name: IMAGE
+          value: localhost/tekton-tests/build-test:$(context.pipelineRun.name)
+        - name: BUILD_EXTRA_ARGS
+          value: --build-arg MARKER=$(context.pipelineRun.name)
+      workspaces:
+        - name: source
+          workspace: shared
+
+    - name: assert
+      runAfter: [build]
+      params:
+        - name: digest
+          value: $(tasks.build.results.IMAGE_DIGEST)
+        - name: archive
+          value: $(tasks.build.results.IMAGE_ARCHIVE)
+        - name: marker
+          value: $(context.pipelineRun.name)
+      workspaces:
+        - name: source
+          workspace: shared
+      taskSpec:
+        params:
+          - name: digest
+          - name: archive
+          - name: marker
+        workspaces:
+          - name: source
+        steps:
+          - name: assert
+            image: registry.redhat.io/rhel9/skopeo:latest
+            env:
+              - name: DIGEST
+                value: $(params.digest)
+              - name: ARCHIVE
+                value: $(params.archive)
+              - name: MARKER
+                value: $(params.marker)
+            script: |
+              #!/usr/bin/env bash
+              set -euo pipefail
+              fail() { echo "ASSERT FEHLGESCHLAGEN: $*" >&2; exit 1; }
+
+              [[ "${DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]] || fail "Digest hat falsches Format: '${DIGEST}'"
+              [ -s "${ARCHIVE}" ] || fail "OCI-Archiv fehlt oder ist leer: ${ARCHIVE}"
+
+              label="$(skopeo inspect --format '{{index .Labels "io.tekton-tests.marker"}}' "oci-archive:${ARCHIVE}")"
+              [ "${label}" = "${MARKER}" ] || fail "Label erwartet '${MARKER}', gefunden '${label}'"
+
+              echo "OK: build-image"

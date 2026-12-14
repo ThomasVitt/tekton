@@ -1,0 +1,16 @@
+# Anpassen: Werte für eure Artifactory-Instanz
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: tekton-tests-config
+data:
+  # Docker-Registry-Host von Artifactory (ohne https://)
+  REGISTRY: artifactory.example.com
+  # Docker-Repository-Key in Artifactory, in das die Test-Images geschrieben werden
+  REPOSITORY: docker-local
+  # Basis-URL der Artifactory REST API (für delete-image)
+  ARTIFACTORY_URL: https://artifactory.example.com/artifactory
+  CREDENTIALS_SECRET: artifactory-credentials
+  PIPELINE_SA: pipeline
+  WORKSPACE_SIZE: 1Gi
+  TEST_TIMEOUT: 30m

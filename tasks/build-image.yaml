@@ -1,0 +1,112 @@
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: build-image
+  labels:
+    app.kubernetes.io/version: "0.1"
+  annotations:
+    tekton.dev/displayName: Build Image (UBI 10)
+    tekton.dev/categories: Image Build
+spec:
+  description: >-
+    Baut ein Container-Image mit Buildah auf Basis von Red Hat UBI 10 und legt
+    es als OCI-Archiv im Workspace ab. Das Containerfile sollte mit
+    "ARG BASE_IMAGE" und "FROM ${BASE_IMAGE}" beginnen, damit das Basis-Image
+    über den Parameter BASE_IMAGE gesteuert werden kann.
+  params:
+    - name: IMAGE
+      description: Lokaler Name des Images, z. B. localhost/app:latest
+      type: string
+    - name: CONTEXT
+      description: Build-Kontext, relativ zum Workspace "source"
+      type: string
+      default: "."
+    - name: CONTAINERFILE
+      description: Pfad zum Containerfile, relativ zum Workspace "source"
+      type: string
+      default: "./Containerfile"
+    - name: BASE_IMAGE
+      description: Basis-Image, wird als Build-Arg BASE_IMAGE übergeben
+      type: string
+      default: registry.access.redhat.com/ubi10/ubi:latest
+    - name: IMAGE_ARCHIVE
+      description: Zielpfad des OCI-Archivs, relativ zum Workspace "source"
+      type: string
+      default: ".image/image.tar"
+    - name: BUILD_EXTRA_ARGS
+      description: Zusätzliche Argumente für "buildah build"
+      type: string
+      default: ""
+    - name: STORAGE_DRIVER
+      description: Buildah Storage Driver (vfs funktioniert ohne Privilegien)
+      type: string
+      default: vfs
+    - name: BUILDER_IMAGE
+      description: Image mit Buildah
+      type: string
+      default: registry.redhat.io/rhel9/buildah:latest
+  workspaces:
+    - name: source
+      description: Enthält Build-Kontext und Containerfile, nimmt das OCI-Archiv auf
+  results:
+    - name: IMAGE_DIGEST
+      description: Digest des gebauten Images (sha256:...)
+    - name: IMAGE_ARCHIVE
+      description: Absoluter Pfad des OCI-Archivs im Workspace
+  steps:
+    - name: build
+      image: $(params.BUILDER_IMAGE)
+      workingDir: $(workspaces.source.path)
+      securityContext:
+        capabilities:
+          add:
+            - SETFCAP
+      env:
+        - name: IMAGE
+          value: $(params.IMAGE)
+        - name: CONTEXT
+          value: $(params.CONTEXT)
+        - name: CONTAINERFILE
+          value: $(params.CONTAINERFILE)
+        - name: BASE_IMAGE
+          value: $(params.BASE_IMAGE)
+        - name: IMAGE_ARCHIVE
+          value: $(workspaces.source.path)/$(params.IMAGE_ARCHIVE)
+        - name: BUILD_EXTRA_ARGS
+          value: $(params.BUILD_EXTRA_ARGS)
+        - name: STORAGE_DRIVER
+          value: $(params.STORAGE_DRIVER)
+        - name: RESULT_DIGEST
+          value: $(results.IMAGE_DIGEST.path)
+        - name: RESULT_ARCHIVE
+          value: $(results.IMAGE_ARCHIVE.path)
+      script: |
+        #!/usr/bin/env bash
+        set -euo pipefail
+
+        if [ ! -f "${CONTAINERFILE}" ]; then
+          echo "FEHLER: Containerfile ${CONTAINERFILE} nicht gefunden" >&2
+          exit 1
+        fi
+
+        echo "Baue ${IMAGE} aus ${CONTAINERFILE} (Basis: ${BASE_IMAGE})"
+        # BUILD_EXTRA_ARGS absichtlich ohne Quotes, damit mehrere Argumente möglich sind
+        # shellcheck disable=SC2086
+        buildah --storage-driver="${STORAGE_DRIVER}" build \
+          --format=oci \
+          --pull=always \
+          --build-arg "BASE_IMAGE=${BASE_IMAGE}" \
+          ${BUILD_EXTRA_ARGS} \
+          -f "${CONTAINERFILE}" \
+          -t "${IMAGE}" \
+          "${CONTEXT}"
+
+        mkdir -p "$(dirname "${IMAGE_ARCHIVE}")"
+        rm -f "${IMAGE_ARCHIVE}"
+        buildah --storage-driver="${STORAGE_DRIVER}" push \
+          --digestfile /tmp/image-digest \
+          "${IMAGE}" "oci-archive:${IMAGE_ARCHIVE}"
+
+        printf '%s' "$(cat /tmp/image-digest)" > "${RESULT_DIGEST}"
+        printf '%s' "${IMAGE_ARCHIVE}" > "${RESULT_ARCHIVE}"
+        echo "Fertig: $(cat /tmp/image-digest) -> ${IMAGE_ARCHIVE}"

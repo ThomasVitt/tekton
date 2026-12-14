@@ -1,0 +1,25 @@
+# Einmalig anlegen: oc apply -f argocd/application.yaml
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: tekton-tasks
+  namespace: openshift-gitops
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/ThomasVitt/tekton.git
+    targetRevision: main
+    path: .
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: tekton-tests
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+    managedNamespaceMetadata:
+      labels:
+        # erlaubt der OpenShift-GitOps-Instanz, den Namespace zu verwalten
+        argocd.argoproj.io/managed-by: openshift-gitops

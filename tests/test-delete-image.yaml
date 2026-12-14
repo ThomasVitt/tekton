@@ -1,0 +1,153 @@
+# Test für delete-image:
+# 1. Image bauen und nach Artifactory hochladen
+# 2. delete-image ausführen
+# 3. Prüfen: HTTP-Status ist ein Erfolg und das Image ist nicht mehr abrufbar
+# finally: Aufräumen, falls das Löschen fehlgeschlagen ist
+apiVersion: tekton.dev/v1
+kind: Pipeline
+metadata:
+  name: test-delete-image
+  labels:
+    tekton-tests/test: "true"
+spec:
+  params:
+    - name: registry
+      type: string
+    - name: repository
+      type: string
+    - name: artifactory-url
+      type: string
+  workspaces:
+    - name: shared
+    - name: credentials
+  tasks:
+    - name: setup
+      workspaces:
+        - name: source
+          workspace: shared
+      taskSpec:
+        workspaces:
+          - name: source
+        steps:
+          - name: write-containerfile
+            image: registry.access.redhat.com/ubi10/ubi-minimal:latest
+            workingDir: $(workspaces.source.path)
+            script: |
+              #!/usr/bin/env bash
+              set -euo pipefail
+              cat > Containerfile <<'EOF'
+              ARG BASE_IMAGE=registry.access.redhat.com/ubi10/ubi:latest
+              FROM ${BASE_IMAGE}
+              LABEL io.tekton-tests.test="delete-image"
+              EOF
+
+    - name: build
+      runAfter: [setup]
+      taskRef:
+        name: build-image
+      params:
+        - name: IMAGE
+          value: localhost/tekton-tests/delete-test:$(context.pipelineRun.name)
+      workspaces:
+        - name: source
+          workspace: shared
+
+    - name: upload
+      runAfter: [build]
+      taskRef:
+        name: upload-image
+      params:
+        - name: IMAGE
+          value: $(params.registry)/$(params.repository)/tekton-tests/delete-test:$(context.pipelineRun.name)
+      workspaces:
+        - name: source
+          workspace: shared
+        - name: credentials
+          workspace: credentials
+
+    - name: delete
+      runAfter: [upload]
+      taskRef:
+        name: delete-image
+      params:
+        - name: ARTIFACTORY_URL
+          value: $(params.artifactory-url)
+        - name: REPOSITORY_KEY
+          value: $(params.repository)
+        - name: IMAGE_NAME
+          value: tekton-tests/delete-test
+        - name: TAG
+          value: $(context.pipelineRun.name)
+      workspaces:
+        - name: credentials
+          workspace: credentials
+
+    - name: assert
+      runAfter: [delete]
+      params:
+        - name: image
+          value: $(tasks.upload.results.IMAGE_URL)
+        - name: status
+          value: $(tasks.delete.results.HTTP_STATUS)
+      workspaces:
+        - name: credentials
+          workspace: credentials
+      taskSpec:
+        params:
+          - name: image
+          - name: status
+        workspaces:
+          - name: credentials
+        steps:
+          - name: assert
+            image: registry.redhat.io/rhel9/skopeo:latest
+            env:
+              - name: IMAGE
+                value: $(params.image)
+              - name: STATUS
+                value: $(params.status)
+              - name: CREDS_DIR
+                value: $(workspaces.credentials.path)
+            script: |
+              #!/usr/bin/env bash
+              set -euo pipefail
+              fail() { echo "ASSERT FEHLGESCHLAGEN: $*" >&2; exit 1; }
+
+              case "${STATUS}" in
+                200|202|204) ;;
+                *) fail "Unerwarteter HTTP-Status beim Löschen: '${STATUS}'" ;;
+              esac
+
+              umask 077
+              skopeo login --authfile /tmp/auth.json -u "$(cat "${CREDS_DIR}/username")" \
+                --password-stdin "${IMAGE%%/*}" < "${CREDS_DIR}/password"
+
+              # Artifactory braucht ggf. einen Moment, bis der Tag verschwunden ist
+              for i in 1 2 3 4 5; do
+                if ! skopeo inspect --authfile /tmp/auth.json --format '{{.Digest}}' "docker://${IMAGE}" >/dev/null 2>&1; then
+                  echo "OK: delete-image"
+                  exit 0
+                fi
+                echo "Image noch vorhanden, Versuch ${i}/5"
+                sleep 5
+              done
+              fail "Image ${IMAGE} ist nach dem Löschen noch abrufbar"
+
+  finally:
+    - name: cleanup
+      taskRef:
+        name: delete-image
+      params:
+        - name: ARTIFACTORY_URL
+          value: $(params.artifactory-url)
+        - name: REPOSITORY_KEY
+          value: $(params.repository)
+        - name: IMAGE_NAME
+          value: tekton-tests/delete-test
+        - name: TAG
+          value: $(context.pipelineRun.name)
+        - name: ALLOW_MISSING
+          value: "true"
+      workspaces:
+        - name: credentials
+          workspace: credentials
