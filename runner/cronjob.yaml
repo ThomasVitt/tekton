@@ -16,13 +16,16 @@ spec:
         metadata:
           labels:
             app.kubernetes.io/name: tekton-nightly-tests
+          annotations:
+            # löst "tekton-test-runner:latest" über den ImageStream auf
+            alpha.image.policy.openshift.io/resolve-names: "*"
         spec:
           serviceAccountName: tekton-test-runner
           restartPolicy: Never
           containers:
             - name: runner
-              # Braucht nur python3 (Standardbibliothek), kein oc
-              image: registry.access.redhat.com/ubi10/ubi:latest
+              # Im Namespace gebaut, siehe runner/image.yaml
+              image: tekton-test-runner:latest
               command: ["python3", "/scripts/run_tests.py"]
               env:
                 - name: NAMESPACE

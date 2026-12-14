@@ -5,30 +5,25 @@ Startet für jede Test-Pipeline (Label tekton-tests/test=true) einen PipelineRun
 wartet auf alle und gibt eine Zusammenfassung aus. Exit-Code 1, sobald ein Test
 fehlschlägt oder in den Timeout läuft.
 
-Spricht direkt mit der Kubernetes-API (nur Standardbibliothek, kein oc nötig).
-Im Cluster werden Token und CA des ServiceAccounts verwendet. Für einen lokalen
-Testlauf lassen sich KUBE_API und KUBE_TOKEN setzen, z. B.:
+Nutzt den offiziellen Kubernetes-Python-Client. Im Cluster gilt der
+ServiceAccount des Pods, lokal die aktuelle kubeconfig (z. B. nach "oc login"):
 
-    KUBE_API=$(oc whoami --show-server) KUBE_TOKEN=$(oc whoami -t) \
     NAMESPACE=tekton-tests REGISTRY=... REPOSITORY=... ARTIFACTORY_URL=... \
     python3 run_tests.py
 """
-import json
 import os
-import ssl
 import sys
 import time
-import urllib.error
-import urllib.parse
-import urllib.request
 
-SA_DIR = "/var/run/secrets/kubernetes.io/serviceaccount"
-TEKTON = "/apis/tekton.dev/v1/namespaces/{ns}"
+from kubernetes import client, config
+from kubernetes.client.rest import ApiException
+
+TEKTON = {"group": "tekton.dev", "version": "v1"}
 
 
 def env(name, default=None):
     value = os.environ.get(name, default)
-    if value is None or value == "":
+    if not value:
         sys.exit(f"FEHLER: Umgebungsvariable {name} muss gesetzt sein")
     return value
 
@@ -37,35 +32,11 @@ def log(msg):
     print(f"[{time.strftime('%H:%M:%S', time.gmtime())}] {msg}", flush=True)
 
 
-class Kube:
-    def __init__(self):
-        if os.environ.get("KUBE_API"):
-            self.base = os.environ["KUBE_API"].rstrip("/")
-            self.token = env("KUBE_TOKEN")
-            self.ctx = ssl.create_default_context()
-            if os.environ.get("KUBE_INSECURE") == "true":
-                self.ctx.check_hostname = False
-                self.ctx.verify_mode = ssl.CERT_NONE
-        else:
-            host = env("KUBERNETES_SERVICE_HOST")
-            port = env("KUBERNETES_SERVICE_PORT", "443")
-            self.base = f"https://{host}:{port}"
-            with open(f"{SA_DIR}/token") as f:
-                self.token = f.read().strip()
-            self.ctx = ssl.create_default_context(cafile=f"{SA_DIR}/ca.crt")
-
-    def request(self, method, path, body=None, query=None):
-        url = self.base + path
-        if query:
-            url += "?" + urllib.parse.urlencode(query)
-        data = json.dumps(body).encode() if body is not None else None
-        req = urllib.request.Request(url, data=data, method=method, headers={
-            "Authorization": f"Bearer {self.token}",
-            "Content-Type": "application/json",
-            "Accept": "application/json",
-        })
-        with urllib.request.urlopen(req, context=self.ctx, timeout=30) as resp:
-            return json.load(resp)
+def load_config():
+    try:
+        config.load_incluster_config()
+    except config.ConfigException:
+        config.load_kube_config()
 
 
 def pipelinerun(pipeline, cfg, run_id):
@@ -124,28 +95,31 @@ def main():
     }
     wait_timeout = int(env("WAIT_TIMEOUT_SECONDS", "3600"))
     poll = int(env("POLL_SECONDS", "20"))
-
     ns = cfg["NAMESPACE"]
-    tekton = TEKTON.format(ns=ns)
     run_id = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
-    kube = Kube()
+
+    load_config()
+    core = client.CoreV1Api()
+    crd = client.CustomObjectsApi()
 
     log(f"Testlauf {run_id} in Namespace {ns}")
 
     try:
-        kube.request("GET", f"/api/v1/namespaces/{ns}/secrets/{cfg['CREDENTIALS_SECRET']}")
-    except urllib.error.HTTPError as e:
-        sys.exit(f"FEHLER: Secret {cfg['CREDENTIALS_SECRET']} nicht lesbar (HTTP {e.code})")
+        core.read_namespaced_secret(cfg["CREDENTIALS_SECRET"], ns)
+    except ApiException as e:
+        sys.exit(f"FEHLER: Secret {cfg['CREDENTIALS_SECRET']} nicht lesbar (HTTP {e.status})")
 
     # Runs früherer Nächte aufräumen; der letzte Lauf bleibt bis zum nächsten Start sichtbar
     try:
-        kube.request("DELETE", f"{tekton}/pipelineruns",
-                     query={"labelSelector": "tekton-tests/suite=nightly"})
-    except urllib.error.HTTPError as e:
-        log(f"Warnung: alte PipelineRuns nicht gelöscht (HTTP {e.code})")
+        crd.delete_collection_namespaced_custom_object(
+            **TEKTON, namespace=ns, plural="pipelineruns",
+            label_selector="tekton-tests/suite=nightly")
+    except ApiException as e:
+        log(f"Warnung: alte PipelineRuns nicht gelöscht (HTTP {e.status})")
 
-    items = kube.request("GET", f"{tekton}/pipelines",
-                         query={"labelSelector": cfg["TEST_SELECTOR"]})["items"]
+    items = crd.list_namespaced_custom_object(
+        **TEKTON, namespace=ns, plural="pipelines",
+        label_selector=cfg["TEST_SELECTOR"])["items"]
     pipelines = sorted(p["metadata"]["name"] for p in items)
     if not pipelines:
         sys.exit(f"FEHLER: keine Test-Pipelines mit Label {cfg['TEST_SELECTOR']} gefunden")
@@ -154,11 +128,12 @@ def main():
     runs, results = {}, {}
     for p in pipelines:
         try:
-            created = kube.request("POST", f"{tekton}/pipelineruns",
-                                   body=pipelinerun(p, cfg, run_id))
-        except urllib.error.HTTPError as e:
-            results[p] = f"FAIL (Start: HTTP {e.code})"
-            log(f"FAIL  {p}: PipelineRun konnte nicht angelegt werden (HTTP {e.code})")
+            created = crd.create_namespaced_custom_object(
+                **TEKTON, namespace=ns, plural="pipelineruns",
+                body=pipelinerun(p, cfg, run_id))
+        except ApiException as e:
+            results[p] = f"FAIL (Start: HTTP {e.status})"
+            log(f"FAIL  {p}: PipelineRun konnte nicht angelegt werden (HTTP {e.status})")
             continue
         runs[p] = created["metadata"]["name"]
         log(f"Gestartet: {p} -> {runs[p]}")
@@ -169,10 +144,12 @@ def main():
             if p in results:
                 continue
             try:
-                cond = succeeded_condition(kube.request("GET", f"{tekton}/pipelineruns/{pr_name}"))
-            except urllib.error.HTTPError as e:
-                log(f"Warnung: Status von {pr_name} nicht lesbar (HTTP {e.code})")
+                pr = crd.get_namespaced_custom_object(
+                    **TEKTON, namespace=ns, plural="pipelineruns", name=pr_name)
+            except ApiException as e:
+                log(f"Warnung: Status von {pr_name} nicht lesbar (HTTP {e.status})")
                 continue
+            cond = succeeded_condition(pr)
             if cond.get("status") == "True":
                 results[p] = "PASS"
                 log(f"PASS  {p}")

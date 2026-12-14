@@ -3,6 +3,7 @@ kind: Kustomization
 resources:
   - rbac.yaml
   - config.yaml
+  - image.yaml
   - cronjob.yaml
 configMapGenerator:
   - name: tekton-tests-runner
