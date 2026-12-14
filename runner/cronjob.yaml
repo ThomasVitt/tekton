@@ -21,8 +21,9 @@ spec:
           restartPolicy: Never
           containers:
             - name: runner
-              image: registry.redhat.io/openshift4/ose-cli:latest
-              command: ["/bin/bash", "/scripts/run-tests.sh"]
+              # Braucht nur python3 (Standardbibliothek), kein oc
+              image: registry.access.redhat.com/ubi10/ubi:latest
+              command: ["python3", "/scripts/run_tests.py"]
               env:
                 - name: NAMESPACE
                   valueFrom:

@@ -50,7 +50,8 @@ dem PipelineRun-Namen als Tag und werden am Ende wieder gelöscht.
 ## Nächtlicher Lauf
 
 Der CronJob `tekton-nightly-tests` startet um 02:00 Uhr (Europe/Berlin)
-`runner/run-tests.sh`. Das Script
+`runner/run_tests.py`. Das Python-Script nutzt nur die Standardbibliothek und
+spricht direkt mit der Kubernetes-API (kein `oc` im Image nötig). Es
 
 1. löscht die PipelineRuns der vorherigen Nacht,
 2. startet für jede Pipeline mit Label `tekton-tests/test=true` einen PipelineRun
@@ -114,4 +115,13 @@ der nötigen SCC für Buildah bereit) und OpenShift GitOps.
 
 ```bash
 kustomize build .
+```
+
+Runner lokal gegen den Cluster laufen lassen (mit deinem eigenen Login):
+
+```bash
+KUBE_API=$(oc whoami --show-server) KUBE_TOKEN=$(oc whoami -t) \
+NAMESPACE=tekton-tests REGISTRY=artifactory.example.com REPOSITORY=docker-local \
+ARTIFACTORY_URL=https://artifactory.example.com/artifactory \
+python3 runner/run_tests.py
 ```

@@ -7,4 +7,4 @@ resources:
 configMapGenerator:
   - name: tekton-tests-runner
     files:
-      - run-tests.sh
+      - run_tests.py
