@@ -1,0 +1,20 @@
+# Anpassen: Werte für eure Artifactory-Instanz.
+# Die TriggerBinding liefert diese Werte an das TriggerTemplate (trigger.yaml).
+apiVersion: triggers.tekton.dev/v1beta1
+kind: TriggerBinding
+metadata:
+  name: nightly-config
+spec:
+  params:
+    # Docker-Registry-Host von Artifactory (ohne https://)
+    - name: registry
+      value: artifactory.example.com
+    # Docker-Repository-Key in Artifactory für die Test-Images
+    - name: repository
+      value: docker-local
+    # Basis-URL der Artifactory REST API (für delete-image)
+    - name: artifactory-url
+      value: https://artifactory.example.com/artifactory
+    # Secret mit username/password für Artifactory
+    - name: credentials-secret
+      value: artifactory-credentials

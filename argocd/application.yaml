@@ -23,3 +23,9 @@ spec:
       labels:
         # erlaubt der OpenShift-GitOps-Instanz, den Namespace zu verwalten
         argocd.argoproj.io/managed-by: openshift-gitops
+      annotations:
+        # Pruner von OpenShift Pipelines: PipelineRuns älter als 7 Tage löschen
+        operator.tekton.dev/prune.resources: "pipelinerun,taskrun"
+        operator.tekton.dev/prune.strategy: keep-since
+        operator.tekton.dev/prune.keep-since: "10080"
+        operator.tekton.dev/prune.schedule: "0 6 * * *"

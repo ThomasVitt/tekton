@@ -1,13 +1,14 @@
 # Tekton Tasks mit nächtlicher Testsuite
 
 Dieses Repo enthält Tekton Tasks, zu jedem Task eine Test-Pipeline und einen
-CronJob, der alle Tests jede Nacht ausführt. ArgoCD synchronisiert alles
-zusammen in den Namespace `tekton-tests`.
+nächtlichen Testlauf über Tekton Triggers. Es gibt keine eigenen Scripts
+außerhalb der Task-Steps: alles ist deklarativ (Tekton, Kubernetes, ArgoCD)
+und wird von ArgoCD in den Namespace `tekton-tests` synchronisiert.
 
 ```
 tasks/            Tekton Tasks (build-image, upload-image, delete-image)
 tests/            Eine Test-Pipeline pro Task (Label tekton-tests/test=true)
-runner/           Nightly-Runner: Script, CronJob, RBAC, Konfiguration
+nightly/          Nächtlicher Lauf: TriggerTemplate, EventListener, CronJob, Konfiguration
 argocd/           ArgoCD Application (einmalig anlegen)
 kustomization.yaml  Einstiegspunkt für ArgoCD
 secret-example.yaml Vorlage für die Artifactory-Zugangsdaten (nicht im Sync)
@@ -49,37 +50,39 @@ dem PipelineRun-Namen als Tag und werden am Ende wieder gelöscht.
 
 ## Nächtlicher Lauf
 
-Der CronJob `tekton-nightly-tests` startet um 02:00 Uhr (Europe/Berlin)
-`runner/run_tests.py`. Das Python-Script nutzt den offiziellen
-Kubernetes-Python-Client (`kubernetes`). Das Runner-Image (UBI 10 + Python +
-`kubernetes`) baut OpenShift selbst im Namespace über die BuildConfig in
-`runner/image.yaml`. Das Script kommt per ConfigMap dazu, Änderungen daran
-brauchen also keinen neuen Build. Das Script
+```
+CronJob (02:00) --POST--> EventListener nightly-tests
+                            └─ TriggerBinding nightly-config   (Registry, Repo, URL, Secret)
+                            └─ TriggerTemplate nightly-tests   -> je Test ein PipelineRun
+```
 
-1. löscht die PipelineRuns der vorherigen Nacht,
-2. startet für jede Pipeline mit Label `tekton-tests/test=true` einen PipelineRun
-   (Workspaces: `shared` als frisches PVC, `credentials` aus dem Secret),
-3. wartet auf alle Runs und gibt eine Tabelle PASS/FAIL aus,
-4. beendet sich mit Exit-Code 1, wenn ein Test fehlschlägt. Der Job ist dann
-   als fehlgeschlagen markiert und kann z. B. über die Alerting-Regel
-   `KubeJobFailed` gemeldet werden.
+- `nightly/trigger.yaml`: Das **TriggerTemplate** legt pro Test einen PipelineRun
+  an (eigenes PVC als Workspace `shared`, Secret als Workspace `credentials`).
+  Alle Runs einer Nacht tragen das Label `tekton-tests/trigger=<uid>`.
+- `nightly/config.yaml`: Die **TriggerBinding** enthält die Konfiguration.
+- `nightly/cronjob.yaml`: Kubernetes hat keinen Zeitplan für Tekton Triggers,
+  deshalb schickt ein **CronJob** um 02:00 Uhr (Europe/Berlin) nur ein leeres
+  Event per `curl` an den EventListener.
+- **Aufräumen** übernimmt der Pruner von OpenShift Pipelines: Die
+  Namespace-Annotationen in `argocd/application.yaml` löschen PipelineRuns und
+  TaskRuns, die älter als 7 Tage sind.
 
 Manuell starten:
 
 ```bash
-oc create job -n tekton-tests --from=cronjob/tekton-nightly-tests manual-$(date +%s)
+oc create job -n tekton-tests --from=cronjob/nightly-tests manual-$(date +%s)
 ```
 
-Ergebnis ansehen:
+Ergebnis ansehen: in der OpenShift-Konsole unter Pipelines → PipelineRuns
+(Namespace `tekton-tests`) oder
 
 ```bash
-oc logs -n tekton-tests job/<job-name>
 oc get pipelinerun -n tekton-tests -l tekton-tests/suite=nightly
 ```
 
 ## Einrichtung
 
-1. **Konfiguration anpassen:** In `runner/config.yaml` Registry-Host,
+1. **Konfiguration anpassen:** In `nightly/config.yaml` Registry-Host,
    Repository-Key und Artifactory-URL eintragen.
 2. **Secret anlegen** (nicht im Klartext ins Repo), siehe `secret-example.yaml`:
 
@@ -89,42 +92,35 @@ oc get pipelinerun -n tekton-tests -l tekton-tests/suite=nightly
    ```
 
    Alternativ als SealedSecret ins Repo legen und in
-   `runner/kustomization.yaml` aufnehmen.
+   `nightly/kustomization.yaml` aufnehmen.
 3. **ArgoCD Application anlegen:**
 
    ```bash
    oc apply -f argocd/application.yaml
    ```
 
-   Die Application synchronisiert Tasks, Test-Pipelines und Runner nach
+   Die Application synchronisiert Tasks, Test-Pipelines und den Nachtlauf nach
    `tekton-tests` und legt den Namespace bei Bedarf an.
 
 Voraussetzungen: OpenShift Pipelines (stellt den ServiceAccount `pipeline` mit
-der nötigen SCC für Buildah bereit) und OpenShift GitOps.
+der nötigen SCC für Buildah bereit, inkl. Tekton Triggers und Pruner) und
+OpenShift GitOps. Die ArgoCD-Instanz braucht das Recht, eine
+ClusterRoleBinding anzulegen (für den EventListener).
 
 ## Einen neuen Task hinzufügen
 
 1. `tasks/<name>.yaml` anlegen und in `tasks/kustomization.yaml` eintragen.
 2. `tests/test-<name>.yaml` anlegen und in `tests/kustomization.yaml` eintragen.
    Die Test-Pipeline braucht
-   - das Label `tekton-tests/test: "true"`,
    - die Parameter `registry`, `repository`, `artifactory-url`
      (auch wenn sie nicht genutzt werden),
    - die Workspaces `shared` und `credentials`.
-3. Committen. ArgoCD synchronisiert, und der nächste Nachtlauf nimmt den Test
-   automatisch mit.
+3. In `nightly/trigger.yaml` einen PipelineRun-Eintrag ergänzen (6 Zeilen,
+   der Rest kommt über die YAML-Anker des ersten Eintrags).
+4. Committen. ArgoCD synchronisiert, der nächste Nachtlauf nimmt den Test mit.
 
 ## Lokal prüfen
 
 ```bash
 kustomize build .
-```
-
-Runner lokal gegen den Cluster laufen lassen (nutzt die kubeconfig von `oc login`):
-
-```bash
-pip install kubernetes==31.0.0
-NAMESPACE=tekton-tests REGISTRY=artifactory.example.com REPOSITORY=docker-local \
-ARTIFACTORY_URL=https://artifactory.example.com/artifactory \
-python3 runner/run_tests.py
 ```

@@ -5,4 +5,4 @@ namespace: tekton-tests
 resources:
   - tasks
   - tests
-  - runner
+  - nightly
