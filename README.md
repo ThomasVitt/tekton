@@ -129,3 +129,30 @@ Escaping.
 helm lint charts/tekton-tests
 helm template tekton-tests charts/tekton-tests -n tekton-tests
 ```
+
+Ohne Release-Namen und `-n` setzt `helm template` den Platzhalter
+`release-name` und den Namespace aus dem aktuellen kube-Kontext ein.
+
+## Troubleshooting
+
+### Von welchen Pipelines wird ein Task referenziert?
+
+**Im Repo** (YAML-Dateien, inkl. `finally`):
+
+```bash
+T=delete-image; yq ea "select(.kind == \"Pipeline\") | select([.spec.tasks[], .spec.finally[]] | map(.taskRef.name) | contains([\"$T\"])) | .metadata.name" charts/tekton-tests/files/tests/*.yaml
+```
+
+**Im Cluster** (deployte Pipelines, auch Referenzen über den Cluster-Resolver):
+
+```bash
+oc get pipelines -A -o json | jq -r --arg t build-image '.items[] | select([.spec.tasks[]?, .spec.finally[]?] | any(.taskRef.name == $t or ((.taskRef.params // []) | any(.name == "name" and .value == $t)))) | "\(.metadata.namespace)/\(.metadata.name)"'
+```
+
+**Tatsächlich gelaufen** (über die Labels, die Tekton an jeden TaskRun hängt;
+findet auch PipelineRuns mit eingebettetem `pipelineSpec`, aber nur solange der
+Pruner die Runs noch nicht gelöscht hat):
+
+```bash
+oc get taskrun -A -l tekton.dev/task=build-image -o custom-columns='NS:.metadata.namespace,PIPELINE:.metadata.labels.tekton\.dev/pipeline' --no-headers | sort -u
+```
