@@ -2,16 +2,18 @@
 
 Dieses Repo enthält Tekton Tasks, zu jedem Task eine Test-Pipeline und einen
 nächtlichen Testlauf über Tekton Triggers. Es gibt keine eigenen Scripts
-außerhalb der Task-Steps: alles ist deklarativ (Tekton, Kubernetes, ArgoCD)
-und wird von ArgoCD in den Namespace `tekton-tests` synchronisiert.
+außerhalb der Task-Steps: alles ist ein Helm Chart, das ArgoCD in den
+Namespace `tekton-tests` ausrollt.
 
 ```
-tasks/            Tekton Tasks (build-image, upload-image, delete-image)
-tests/            Eine Test-Pipeline pro Task (Label tekton-tests/test=true)
-nightly/          Nächtlicher Lauf: TriggerTemplate, EventListener, CronJob, Konfiguration
-argocd/           ArgoCD Application (einmalig anlegen)
-kustomization.yaml  Einstiegspunkt für ArgoCD
-secret-example.yaml Vorlage für die Artifactory-Zugangsdaten (nicht im Sync)
+charts/tekton-tests/
+  Chart.yaml
+  values.yaml        Konfiguration (Artifactory, Zeitplan, Workspace, ...)
+  files/tasks/       Tekton Tasks (build-image, upload-image, delete-image)
+  files/tests/       Eine Test-Pipeline pro Task
+  templates/         Tasks, Tests und nächtlicher Lauf (TriggerTemplate, EventListener, CronJob, RBAC)
+argocd/              ArgoCD Application (einmalig anlegen)
+secret-example.yaml  Vorlage für die Artifactory-Zugangsdaten (nicht im Chart)
 ```
 
 ## Tasks
@@ -52,16 +54,17 @@ dem PipelineRun-Namen als Tag und werden am Ende wieder gelöscht.
 
 ```
 CronJob (02:00) --POST--> EventListener nightly-tests
-                            └─ TriggerBinding nightly-config   (Registry, Repo, URL, Secret)
-                            └─ TriggerTemplate nightly-tests   -> je Test ein PipelineRun
+                            └─ TriggerTemplate nightly-tests   -> je Test-Pipeline ein PipelineRun
 ```
 
-- `nightly/trigger.yaml`: Das **TriggerTemplate** legt pro Test einen PipelineRun
-  an (eigenes PVC als Workspace `shared`, Secret als Workspace `credentials`).
-  Alle Runs einer Nacht tragen das Label `tekton-tests/trigger=<uid>`.
-- `nightly/config.yaml`: Die **TriggerBinding** enthält die Konfiguration.
-- `nightly/cronjob.yaml`: Kubernetes hat keinen Zeitplan für Tekton Triggers,
-  deshalb schickt ein **CronJob** um 02:00 Uhr (Europe/Berlin) nur ein leeres
+- `templates/nightly-trigger.yaml`: Das **TriggerTemplate** wird von Helm aus
+  allen Dateien in `files/tests/` erzeugt und legt pro Test-Pipeline einen
+  PipelineRun an (eigenes PVC als Workspace `shared`, Secret als Workspace
+  `credentials`). Alle Runs einer Nacht tragen das Label
+  `tekton-tests/trigger=<uid>`. Einzelne Tests lassen sich über
+  `nightly.exclude` in `values.yaml` ausnehmen.
+- `templates/nightly-cronjob.yaml`: Kubernetes hat keinen Zeitplan für Tekton Triggers,
+  deshalb schickt ein **CronJob** zum Zeitpunkt aus `nightly.schedule` (Standard 02:00 Uhr Europe/Berlin) nur ein leeres
   Event per `curl` an den EventListener.
 - **Aufräumen** übernimmt der Pruner von OpenShift Pipelines: Die
   Namespace-Annotationen in `argocd/application.yaml` löschen PipelineRuns und
@@ -82,8 +85,8 @@ oc get pipelinerun -n tekton-tests -l tekton-tests/suite=nightly
 
 ## Einrichtung
 
-1. **Konfiguration anpassen:** In `nightly/config.yaml` Registry-Host,
-   Repository-Key und Artifactory-URL eintragen.
+1. **Konfiguration anpassen:** In `charts/tekton-tests/values.yaml` unter
+   `artifactory` Registry-Host, Repository-Key und Artifactory-URL eintragen.
 2. **Secret anlegen** (nicht im Klartext ins Repo), siehe `secret-example.yaml`:
 
    ```bash
@@ -91,8 +94,7 @@ oc get pipelinerun -n tekton-tests -l tekton-tests/suite=nightly
      --from-literal=username=<user> --from-literal=password=<api-token>
    ```
 
-   Alternativ als SealedSecret ins Repo legen und in
-   `nightly/kustomization.yaml` aufnehmen.
+   Alternativ als SealedSecret unter `charts/tekton-tests/templates/` ablegen.
 3. **ArgoCD Application anlegen:**
 
    ```bash
@@ -109,18 +111,21 @@ ClusterRoleBinding anzulegen (für den EventListener).
 
 ## Einen neuen Task hinzufügen
 
-1. `tasks/<name>.yaml` anlegen und in `tasks/kustomization.yaml` eintragen.
-2. `tests/test-<name>.yaml` anlegen und in `tests/kustomization.yaml` eintragen.
-   Die Test-Pipeline braucht
+1. `charts/tekton-tests/files/tasks/<name>.yaml` anlegen.
+2. `charts/tekton-tests/files/tests/test-<name>.yaml` anlegen. Die Test-Pipeline braucht
    - die Parameter `registry`, `repository`, `artifactory-url`
      (auch wenn sie nicht genutzt werden),
    - die Workspaces `shared` und `credentials`.
-3. In `nightly/trigger.yaml` einen PipelineRun-Eintrag ergänzen (6 Zeilen,
-   der Rest kommt über die YAML-Anker des ersten Eintrags).
-4. Committen. ArgoCD synchronisiert, der nächste Nachtlauf nimmt den Test mit.
+3. Committen. Mehr ist nicht nötig: Helm übernimmt alle Dateien aus `files/`
+   und nimmt jede Test-Pipeline automatisch in den Nachtlauf auf.
+
+Die Dateien in `files/` werden **nicht** von Helm ausgewertet. Go-Templates wie
+`skopeo inspect --format '{{.Digest}}'` in den Steps funktionieren deshalb ohne
+Escaping.
 
 ## Lokal prüfen
 
 ```bash
-kustomize build .
+helm lint charts/tekton-tests
+helm template tekton-tests charts/tekton-tests -n tekton-tests
 ```

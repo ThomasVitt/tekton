@@ -9,7 +9,15 @@ spec:
   source:
     repoURL: https://github.com/ThomasVitt/tekton.git
     targetRevision: main
-    path: .
+    path: charts/tekton-tests
+    helm:
+      releaseName: tekton-tests
+      valueFiles:
+        - values.yaml
+      # Einzelne Werte lassen sich hier überschreiben, z. B.:
+      # valuesObject:
+      #   nightly:
+      #     schedule: "0 3 * * *"
   destination:
     server: https://kubernetes.default.svc
     namespace: tekton-tests

@@ -1,0 +1,5 @@
+{{- /* Test-Pipelines werden unverändert aus files/tests übernommen (keine Helm-Templates darin) */}}
+{{- range $path, $_ := .Files.Glob "files/tests/*.yaml" }}
+---
+{{ $.Files.Get $path }}
+{{- end }}

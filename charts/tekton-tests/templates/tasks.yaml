@@ -1,0 +1,5 @@
+{{- /* Tasks werden unverändert aus files/tasks übernommen (keine Helm-Templates darin) */}}
+{{- range $path, $_ := .Files.Glob "files/tasks/*.yaml" }}
+---
+{{ $.Files.Get $path }}
+{{- end }}

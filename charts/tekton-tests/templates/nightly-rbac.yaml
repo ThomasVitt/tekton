@@ -1,14 +1,19 @@
+{{- if .Values.nightly.enabled }}
 # ServiceAccount für den EventListener, mit den von OpenShift Pipelines
 # mitgelieferten ClusterRoles für Tekton Triggers.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: tekton-triggers
+  labels:
+    {{- include "tekton-tests.labels" . | nindent 4 }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
   name: tekton-triggers-eventlistener
+  labels:
+    {{- include "tekton-tests.labels" . | nindent 4 }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
@@ -16,11 +21,14 @@ roleRef:
 subjects:
   - kind: ServiceAccount
     name: tekton-triggers
+    namespace: {{ .Release.Namespace }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: tekton-tests-triggers-eventlistener
+  name: {{ .Release.Namespace }}-tekton-triggers-eventlistener
+  labels:
+    {{- include "tekton-tests.labels" . | nindent 4 }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
@@ -28,4 +36,5 @@ roleRef:
 subjects:
   - kind: ServiceAccount
     name: tekton-triggers
-    namespace: tekton-tests
+    namespace: {{ .Release.Namespace }}
+{{- end }}

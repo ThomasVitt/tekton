@@ -1,0 +1,62 @@
+{{- if .Values.nightly.enabled }}
+# Ein Event am EventListener startet für jede Test-Pipeline einen PipelineRun.
+# Neue Tests in files/tests werden automatisch aufgenommen.
+apiVersion: triggers.tekton.dev/v1beta1
+kind: TriggerTemplate
+metadata:
+  name: nightly-tests
+  labels:
+    {{- include "tekton-tests.labels" . | nindent 4 }}
+spec:
+  resourcetemplates:
+    {{- range $name := include "tekton-tests.testPipelines" . | fromJsonArray }}
+    - apiVersion: tekton.dev/v1
+      kind: PipelineRun
+      metadata:
+        generateName: {{ $name }}-
+        labels:
+          tekton-tests/suite: nightly
+          tekton-tests/trigger: $(uid)
+      spec:
+        pipelineRef:
+          name: {{ $name }}
+        params:
+          - name: registry
+            value: {{ $.Values.artifactory.registry | quote }}
+          - name: repository
+            value: {{ $.Values.artifactory.repository | quote }}
+          - name: artifactory-url
+            value: {{ $.Values.artifactory.url | quote }}
+        taskRunTemplate:
+          serviceAccountName: {{ $.Values.nightly.pipelineServiceAccount }}
+        timeouts:
+          pipeline: {{ $.Values.nightly.timeout }}
+        workspaces:
+          - name: shared
+            volumeClaimTemplate:
+              spec:
+                accessModes: [ReadWriteOnce]
+                {{- with $.Values.nightly.workspace.storageClassName }}
+                storageClassName: {{ . }}
+                {{- end }}
+                resources:
+                  requests:
+                    storage: {{ $.Values.nightly.workspace.size }}
+          - name: credentials
+            secret:
+              secretName: {{ $.Values.artifactory.credentialsSecret }}
+    {{- end }}
+---
+apiVersion: triggers.tekton.dev/v1beta1
+kind: EventListener
+metadata:
+  name: nightly-tests
+  labels:
+    {{- include "tekton-tests.labels" . | nindent 4 }}
+spec:
+  serviceAccountName: tekton-triggers
+  triggers:
+    - name: nightly-tests
+      template:
+        ref: nightly-tests
+{{- end }}

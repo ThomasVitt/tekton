@@ -1,0 +1,27 @@
+# Artifactory, gegen das die Tests laufen
+artifactory:
+  # Docker-Registry-Host (ohne https://)
+  registry: artifactory.example.com
+  # Docker-Repository-Key für die Test-Images
+  repository: docker-local
+  # Basis-URL der REST API (für delete-image)
+  url: https://artifactory.example.com/artifactory
+  # Secret mit den Schlüsseln username und password (Token), wird nicht vom Chart angelegt
+  credentialsSecret: artifactory-credentials
+
+# Nächtlicher Testlauf: CronJob -> EventListener -> ein PipelineRun pro Test-Pipeline
+nightly:
+  enabled: true
+  schedule: "0 2 * * *"
+  timeZone: Europe/Berlin
+  # ServiceAccount, unter dem die Test-PipelineRuns laufen (OpenShift Pipelines legt "pipeline" an)
+  pipelineServiceAccount: pipeline
+  timeout: 30m
+  workspace:
+    size: 1Gi
+    # leer = Default-StorageClass des Clusters
+    storageClassName: ""
+  # Test-Pipelines aus files/tests, die nachts NICHT laufen sollen
+  exclude: []
+  # Image, das per curl das Event an den EventListener schickt
+  triggerImage: registry.access.redhat.com/ubi10/ubi-minimal:latest

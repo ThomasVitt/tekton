@@ -1,13 +1,15 @@
-# Kubernetes hat keinen eingebauten Zeitplan für Tekton Triggers.
-# Der CronJob schickt deshalb nachts nur ein leeres Event an den EventListener;
-# alles Weitere (welche Tests, welche Parameter) steht in trigger.yaml.
+{{- if .Values.nightly.enabled }}
+# Tekton Triggers hat keinen eingebauten Zeitplan. Der CronJob schickt deshalb
+# nachts nur ein leeres Event an den EventListener.
 apiVersion: batch/v1
 kind: CronJob
 metadata:
   name: nightly-tests
+  labels:
+    {{- include "tekton-tests.labels" . | nindent 4 }}
 spec:
-  schedule: "0 2 * * *"
-  timeZone: Europe/Berlin
+  schedule: {{ .Values.nightly.schedule | quote }}
+  timeZone: {{ .Values.nightly.timeZone }}
   concurrencyPolicy: Forbid
   successfulJobsHistoryLimit: 3
   failedJobsHistoryLimit: 3
@@ -19,7 +21,7 @@ spec:
           restartPolicy: Never
           containers:
             - name: trigger
-              image: registry.access.redhat.com/ubi10/ubi-minimal:latest
+              image: {{ .Values.nightly.triggerImage }}
               command:
                 - curl
                 - --fail
@@ -38,3 +40,4 @@ spec:
                   memory: 16Mi
                 limits:
                   memory: 64Mi
+{{- end }}

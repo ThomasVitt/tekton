@@ -1,0 +1,6 @@
+apiVersion: v2
+name: tekton-tests
+description: Tekton Tasks (build-, upload-, delete-image) mit Test-Pipelines und nächtlichem Testlauf über Tekton Triggers
+type: application
+version: 0.1.0
+appVersion: "0.1"
